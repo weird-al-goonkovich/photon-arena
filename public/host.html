@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Host Dashboard &amp; Arena Spectator — Photon Arena</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <!-- PRE-GAME LOBBY DASHBOARD -->
+  <main class="host-page" id="hostLobbyView">
+    <header class="host-topbar">
+      <div>
+        <h1 class="serif-title">Photon Arena &mdash; Host Command &amp; Quantum Lobby</h1>
+        <div style="font-size: 12.5px; color: var(--text-secondary);">
+          Players scan the QR code on their phone (4G/5G or Wi-Fi) to claim a custom name &amp; exclusive neon color.
+        </div>
+      </div>
+      <div style="display: flex; align-items: center; gap: 10px;">
+        <span class="mono" id="hostNetStats" style="font-size: 12px; color: var(--text-muted);">Ping: -- ms | 60 FPS</span>
+        <button type="button" class="btn btn-sm" id="btnLobbyMute">
+          <span id="lobbyMuteIcon">&#128266;</span>
+          <span id="lobbyMuteLabel">Sound On</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="host-lobby-grid">
+      <!-- Column 1: High-Contrast Scannable QR Code & 4-Letter Room Code -->
+      <section class="card qr-card" aria-label="Join Match QR Code">
+        <div style="font-size: 11.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-secondary);">
+          Scan to Join Pre-Game Lobby
+        </div>
+
+        <div class="qr-frame">
+          <canvas id="qrCanvas" width="220" height="220"></canvas>
+        </div>
+
+        <div>
+          <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em;">
+            4-Letter Room Code
+          </div>
+          <div class="room-code-big mono" id="roomCodeDisplay">----</div>
+        </div>
+
+        <div class="join-url-box mono" id="joinUrlText">Loading join URL...</div>
+
+        <div style="display: flex; gap: 8px; width: 100%;">
+          <button type="button" class="btn btn-primary" id="btnCopyInvite" style="flex: 1;">
+            <span>&#128279;</span> Copy Invite Link
+          </button>
+          <a href="#" target="_blank" class="btn btn-sm" id="btnOpenTestTab" title="Open a mobile player tab in a new window">
+            + Test Tab
+          </a>
+        </div>
+      </section>
+
+      <!-- Column 2: 8 Quantum Octagon Player Slots -->
+      <section class="card slots-card" aria-label="8 Player Slots">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+          <div>
+            <h2 class="serif-title" style="margin: 0; font-size: 19px;">Quantum Octagon Roster (8 Slots)</h2>
+            <div style="font-size: 12px; color: var(--text-muted);">
+              Each slot corresponds to a color-themed Semiconductor Home Base around the octagon
+            </div>
+          </div>
+          <span class="ready-pill is-ready mono" id="readyCountBadge">0 / 0 Players Ready</span>
+        </div>
+
+        <div class="slots-grid" id="slotsGrid">
+          <!-- 8 player slots populated live -->
+        </div>
+
+        <div style="margin-top: 16px; display: flex; justify-content: space-between; align-items: center; gap: 12px;">
+          <div style="font-size: 12px; color: var(--text-secondary);" id="startHintText">
+            Waiting for players to join or enable AI Bots...
+          </div>
+          <button type="button" class="btn btn-primary" id="btnStartMatch" style="padding: 13px 26px; font-size: 15px;">
+            <span>&#9889;</span> Start Game
+          </button>
+        </div>
+      </section>
+
+      <!-- Column 3: Host-Adjustable Match Settings -->
+      <section class="card settings-card" aria-label="Host Match Settings">
+        <h2 class="serif-title" style="margin: 0; font-size: 18px;">Match Settings</h2>
+
+        <!-- Match Timer -->
+        <div class="setting-row">
+          <div class="setting-top">
+            <label for="sliderDuration">Match Timer</label>
+            <span class="setting-val mono" id="valDuration">03:00</span>
+          </div>
+          <input type="range" id="sliderDuration" min="60" max="600" step="30" value="180" />
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 6px; font-size: 11.5px; color: var(--text-secondary);">
+            <span>1:00 &ndash; 10:00 (30s steps)</span>
+            <label style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer;">
+              <input type="checkbox" id="chkUnlimitedTimer" /> Unlimited
+            </label>
+          </div>
+        </div>
+
+        <!-- Target Win Energy (eV) -->
+        <div class="setting-row">
+          <div class="setting-top">
+            <label for="sliderTargetEv">Target Win Energy (eV)</label>
+            <span class="setting-val mono" id="valTargetEv">100 eV</span>
+          </div>
+          <input type="range" id="sliderTargetEv" min="50" max="300" step="10" value="100" />
+        </div>
+
+        <!-- Max HP (eV) -->
+        <div class="setting-row">
+          <div class="setting-top">
+            <label for="sliderMaxHp">Max Orb HP (eV)</label>
+            <span class="setting-val mono" id="valMaxHp">25 eV</span>
+          </div>
+          <input type="range" id="sliderMaxHp" min="15" max="50" step="5" value="25" />
+        </div>
+
+        <!-- Carried Capacity (eV) -->
+        <div class="setting-row">
+          <div class="setting-top">
+            <label for="sliderCarriedCap">Carried Capacity (eV)</label>
+            <span class="setting-val mono" id="valCarriedCap">20 eV</span>
+          </div>
+          <input type="range" id="sliderCarriedCap" min="10" max="50" step="5" value="20" />
+        </div>
+
+        <!-- Power-Ups Toggle -->
+        <label class="toggle-row">
+          <span>Quantum Power-Ups (⚡ 🛡️ 🧲 🔋 💚 🔀 🌀 🌪️)</span>
+          <input type="checkbox" id="chkPowerUps" checked />
+        </label>
+
+        <!-- Fill Empty Slots with AI Bots -->
+        <label class="toggle-row">
+          <span>Fill Empty Slots with AI Bots</span>
+          <input type="checkbox" id="chkFillBots" />
+        </label>
+      </section>
+    </div>
+  </main>
+
+  <!-- 60 FPS HOST SPECTATOR ARENA VIEW -->
+  <section class="spectator-stage" id="hostSpectatorView">
+    <canvas id="hostArenaCanvas"></canvas>
+
+    <div class="spectator-hud-top">
+      <!-- Top-Left: Room Code, Compact Show QR, Audio & Event Controls -->
+      <div style="display: flex; flex-direction: column; gap: 8px;">
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <div class="card" style="padding: 7px 14px; border-radius: 12px; display: inline-flex; align-items: center; gap: 10px;">
+            <span style="font-size: 11px; color: var(--text-muted); text-transform: uppercase;">Room</span>
+            <strong class="mono" id="hudRoomCode" style="font-size: 18px; color: var(--cyan); letter-spacing: 0.1em;">----</strong>
+          </div>
+          <button type="button" class="btn btn-sm" id="btnShowQrModal">
+            <span>&#9638;</span> Show QR
+          </button>
+          <button type="button" class="btn btn-sm" id="btnSpectatorMute">
+            <span id="specMuteIcon">&#128266;</span>
+          </button>
+          <button type="button" class="btn btn-sm btn-danger" id="btnHostEndToLobby">
+            Return to Lobby
+          </button>
+        </div>
+
+        <!-- Quick Live Event Triggers for Host / Classroom Demo -->
+        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+          <button type="button" class="btn btn-sm" id="btnTriggerExcitation" title="Trigger an immediate Excitation Region surge">
+            ⚡ Trigger Excitation
+          </button>
+          <button type="button" class="btn btn-sm btn-danger" id="btnTriggerStorm" title="Trigger a Sudden Quantum Storm (never overlaps Home Bases)">
+            ⛈️ Trigger Storm
+          </button>
+          <button type="button" class="btn btn-sm" id="btnSpawnPowerUp" title="Spawn next Quantum Power-Up capsule on the arena">
+            🔋 Spawn Power-Up
+          </button>
+          <button type="button" class="btn btn-sm" id="btnDemoTimer3s" title="Fast-forward match timer to final 3 seconds">
+            ⏱️ Final 3s
+          </button>
+          <button type="button" class="btn btn-sm" id="btnDemoWinEnergy" title="Test Target Win Energy completion">
+            🏆 Target eV Win
+          </button>
+        </div>
+      </div>
+
+      <!-- Top-Center: Live Match Timer & Target Win Energy -->
+      <div class="timer-banner" id="hostTimerBanner">
+        <div class="timer-clock mono" id="hostTimerClock">03:00</div>
+        <div class="timer-sub" id="hostTargetSub">Target Win Energy: 100 eV</div>
+      </div>
+
+      <!-- Top-Right: Live 8-Player Banked Energy Leaderboard -->
+      <div class="leaderboard-panel">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+          <span class="serif-title" style="font-size: 14px; font-weight: 700;">Base Energy Leaderboard</span>
+          <span class="mono" id="specFpsPing" style="font-size: 10.5px; color: var(--text-muted);">60 FPS</span>
+        </div>
+        <div id="hostLeaderboardList"></div>
+      </div>
+    </div>
+
+    <!-- Excitation Region Event Toast -->
+    <div class="event-toast" id="hostEventToast">
+      ⚡ EXCITATION REGION DETECTED &mdash; HIGH-ENERGY PHOTON SURGE!
+    </div>
+  </section>
+
+  <!-- SYNCHRONIZED 3-2-1 COUNTDOWN OVERLAY -->
+  <div class="overlay-modal" id="countdownModal">
+    <div style="text-align: center;">
+      <div style="font-size: 16px; text-transform: uppercase; letter-spacing: 0.14em; color: var(--text-secondary); margin-bottom: 8px;">
+        Quantum Octagon Initializing
+      </div>
+      <div class="countdown-number mono" id="countdownNum">3</div>
+    </div>
+  </div>
+
+  <!-- COMPACT "SHOW QR" OVERLAY MODAL (Accessible mid-match) -->
+  <div class="overlay-modal" id="qrOverlayModal">
+    <div class="card qr-card" style="max-width: 360px; width: 100%;">
+      <div class="serif-title" style="font-size: 18px; font-weight: 700;">Join Match via QR Code</div>
+      <div class="qr-frame">
+        <canvas id="qrModalCanvas" width="210" height="210"></canvas>
+      </div>
+      <div class="room-code-big mono" id="modalRoomCode">----</div>
+      <div class="join-url-box mono" id="modalJoinUrl"></div>
+      <button type="button" class="btn btn-primary" id="btnCloseQrModal" style="width: 100%;">
+        Close QR Preview
+      </button>
+    </div>
+  </div>
+
+  <!-- POST-MATCH PODIUM & RETURN TO LOBBY OVERLAY -->
+  <div class="overlay-modal" id="podiumModal">
+    <div class="card podium-card">
+      <div style="font-size: 12px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--cyan);" id="podiumReasonTag">
+        TARGET WIN ENERGY REACHED
+      </div>
+      <h2 class="serif-title" id="podiumWinnerTitle" style="font-size: 32px; margin: 6px 0 4px; color: #ffffff;">
+        Winner: Quantum-1
+      </h2>
+      <div class="mono" id="podiumWinnerSub" style="font-size: 14px; color: var(--text-secondary); margin-bottom: 12px;">
+        100.0 eV Banked
+      </div>
+
+      <table class="podium-table mono">
+        <thead>
+          <tr>
+            <th>Rank</th>
+            <th>Player</th>
+            <th>Banked (eV)</th>
+            <th>Carried</th>
+            <th>Elims</th>
+            <th>Dmg (eV)</th>
+            <th>Buffs</th>
+          </tr>
+        </thead>
+        <tbody id="podiumTableBody"></tbody>
+      </table>
+
+      <div style="display: flex; justify-content: center; gap: 12px; margin-top: 14px;">
+        <button type="button" class="btn btn-primary" id="btnReturnLobby" style="padding: 12px 24px; font-size: 15px;">
+          <span>&#8634;</span> Return to Lobby (Keep Players &amp; Room Code)
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/js/qrcode.js"></script>
+  <script src="/js/audio.js"></script>
+  <script src="/js/shared.js"></script>
+  <script src="/js/host.js"></script>
+</body>
+</html>

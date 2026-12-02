@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Photon Arena — 60 FPS Quantum Semiconductor Multiplayer</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <main class="landing-wrap">
+    <section class="card landing-card">
+      <div style="text-align: center;">
+        <span class="ready-pill is-ready" style="display: inline-block; margin-bottom: 10px;">60 FPS Cloud &amp; Local Multiplayer</span>
+        <h1 class="serif-title" style="margin: 0; font-size: clamp(28px, 4vw, 44px);">Photon Arena: Quantum Octagon</h1>
+        <p style="margin: 8px auto 0; max-width: 640px; color: var(--text-secondary); font-size: 14.5px; line-height: 1.55;">
+          Collect real band-gap photons (<em>E = hc / &lambda;</em> from 1.8 eV Red to 3.4 eV Violet/UV), bank energy into your Semiconductor Home Base, or weaponize carried photons into chargeable sinusoidal laser beams.
+        </p>
+      </div>
+
+      <div class="landing-grid">
+        <!-- Big Screen Host Box -->
+        <div class="role-box">
+          <div>
+            <h2 class="serif-title" style="margin: 0 0 6px; font-size: 20px;">1. Host on Big Screen</h2>
+            <p style="margin: 0; font-size: 13px; color: var(--text-secondary); line-height: 1.5;">
+              Launch the <strong>Host Lobby Dashboard &amp; 60 FPS Spectator Arena</strong> on a laptop, desktop, or classroom projector. Generates an instant scannable <strong>QR Code</strong> &amp; 4-letter Room Code.
+            </p>
+          </div>
+          <a href="/host" class="btn btn-primary" style="width: 100%; padding: 13px;">
+            <span>🖥️</span> Host Match (QR &amp; Spectator View)
+          </a>
+        </div>
+
+        <!-- Mobile Controller Join Box -->
+        <div class="role-box">
+          <div>
+            <h2 class="serif-title" style="margin: 0 0 6px; font-size: 20px;">2. Join on Mobile / Tab</h2>
+            <p style="margin: 0 0 12px; font-size: 13px; color: var(--text-secondary); line-height: 1.5;">
+              Scan the Host QR Code with your phone camera (works on 4G/5G or any Wi-Fi) or enter the 4-letter Room Code below:
+            </p>
+            <input
+              type="text"
+              id="joinRoomInput"
+              class="code-input mono"
+              maxlength="4"
+              placeholder="ROOM"
+              aria-label="4-Letter Room Code"
+            />
+          </div>
+          <button type="button" id="btnJoinRoom" class="btn btn-ready" style="width: 100%; padding: 13px;">
+            <span>📱</span> Enter Quantum Lobby
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      const params = new URLSearchParams(window.location.search);
+      const roomParam = (params.get("room") || "").trim().toUpperCase();
+      const input = document.getElementById("joinRoomInput");
+      const btnJoin = document.getElementById("btnJoinRoom");
+
+      if (roomParam) {
+        // Scanning the QR code opens /?room=CODE -> immediately take player into Pre-Game Lobby!
+        window.location.replace(`/play?room=${encodeURIComponent(roomParam)}`);
+        return;
+      }
+
+      btnJoin.addEventListener("click", () => {
+        const code = (input.value || "").trim().toUpperCase();
+        if (!code) {
+          input.focus();
+          return;
+        }
+        window.location.href = `/play?room=${encodeURIComponent(code)}`;
+      });
+
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") btnJoin.click();
+      });
+    })();
+  </script>
+</body>
+</html>
