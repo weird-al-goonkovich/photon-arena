@@ -283,6 +283,34 @@
     osc.stop(now + 0.12);
   }
 
+  // Subtle swirling whoosh cue when firing a Tornado Bullet
+  function playTornadoWhoosh() {
+    if (!canPlay()) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(180, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.16);
+    osc.frequency.exponentialRampToValueAtTime(140, now + 0.34);
+
+    filter.type = "bandpass";
+    filter.frequency.setValueAtTime(420, now);
+    filter.frequency.exponentialRampToValueAtTime(1100, now + 0.18);
+    filter.Q.value = 3.2;
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.22, now + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(masterGain);
+    osc.start(now);
+    osc.stop(now + 0.36);
+  }
+
   // Smart Audio Split Processor for server sfxQueue
   function processServerSfx(sfxList, role = "host", myPlayerId = null) {
     if (!Array.isArray(sfxList) || sfxList.length === 0) return;
@@ -304,6 +332,12 @@
           break;
         case "beam_fire":
           if (isHost || ev.playerId === myPlayerId) playBeamFire(ev.ev);
+          break;
+        case "tornado_fire":
+          if (isHost || ev.playerId === myPlayerId) {
+            playBeamFire(ev.ev);
+            playTornadoWhoosh();
+          }
           break;
         case "beam_hit":
         case "hit":
@@ -372,6 +406,8 @@
     playRicochetBounce,
     playStormAlert,
     playStormZap,
+    playStormTick: playStormZap,
+    playTornadoWhoosh,
     playElimination,
     playRespawn,
     playPowerUp,

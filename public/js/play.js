@@ -5,10 +5,32 @@
 (function () {
   "use strict";
 
-  const socket = io();
+  const socket = io({
+    transports: ["websocket", "polling"],
+    upgrade: true,
+    reconnection: true,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 400,
+    reconnectionDelayMax: 2500
+  });
   const TAB_TOKEN_KEY = "photon_arena_tab_session_token";
   const PERSIST_TOKEN_KEY = "photon_arena_mobile_session_token";
   const SAVED_NAME_KEY = "photon_arena_saved_name";
+  const connBanner = document.getElementById("connBanner");
+
+  let lastHudTimer = "";
+  let lastHudHp = "";
+  let lastHudHpColor = "";
+  let lastHudCarried = "";
+  let lastHudBanked = "";
+  let lastHudBuff = "";
+  let lastToastText = "";
+  let lastRadarDrawMs = 0;
+  let lastVictorySoundMs = 0;
+  let overlayWasActive = true;
+
+  // Delta-throttled 25Hz input sender tracker
+  const lastSentInput = { mx: 0, my: 0, aiming: false, aimAngle: 0, time: 0 };
 
   function getOrCreateSessionToken() {
     let tabTok = sessionStorage.getItem(TAB_TOKEN_KEY);
@@ -145,14 +167,12 @@
     if (arenaControlsGuideText) arenaControlsGuideText.textContent = guideText;
 
     if (leftHintLabel) {
-      leftHintLabel.textContent = isTouchMode
-        ? "Left Thumb: 360° Glide Joystick"
-        : "WASD / Arrows: 360° Glide";
+      leftHintLabel.style.display = isTouchMode ? "" : "none";
+      leftHintLabel.textContent = "Left Thumb: 360° Glide Joystick";
     }
     if (rightHintLabel) {
-      rightHintLabel.textContent = isTouchMode
-        ? "Right Thumb: Drag to Aim & Charge • Center to Cancel"
-        : "Mouse Aim • Hold Left-Click / Space to Charge • Right-Click / Esc: Cancel";
+      rightHintLabel.style.display = isTouchMode ? "" : "none";
+      rightHintLabel.textContent = "Right Thumb: Drag to Aim & Charge • Center to Cancel";
     }
   }
   updateControlsGuideMode(isTouchMode);
@@ -229,7 +249,8 @@
   }
 
   function resizeOverlayCanvas() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const maxDpr = window.innerWidth < 900 ? 1.5 : 2;
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
     const w = window.innerWidth;
     const h = window.innerHeight;
     controlsOverlayCanvas.width = Math.round(w * dpr);
@@ -279,16 +300,65 @@
 
         inputPlayerName.value = myName;
         joinCodeScreen.style.display = "none";
-        mobileLobbyScreen.style.display = "flex";
 
         if (res.lobby) {
           updateLobbyUI(res.lobby);
+        }
+
+        // Seamless mid-match & post-match reconnect handling across all 4 states
+        const rState = res.roomState || (res.lobby && res.lobby.state) || "lobby";
+        if (rState === "playing") {
+          mobileLobbyScreen.style.display = "none";
+          mobileCountdownModal.classList.remove("active");
+          mobilePodiumModal.classList.remove("active");
+          mobileArenaScreen.classList.add("active");
+          resizeOverlayCanvas();
+          if (res.snapshot) {
+            handleArenaSnapshot(res.snapshot);
+          }
+        } else if (rState === "countdown") {
+          mobileLobbyScreen.style.display = "flex";
+          mobileCountdownModal.classList.add("active");
+          if (res.lobby && res.lobby.countdownTimer) {
+            mobileCountdownNum.textContent = res.lobby.countdownTimer;
+          }
+        } else if (rState === "ended") {
+          mobileLobbyScreen.style.display = "none";
+          mobileCountdownModal.classList.remove("active");
+          mobileArenaScreen.classList.add("active");
+          if (res.winnerInfo) {
+            showMobilePodium(res.winnerInfo, false);
+          }
+        } else {
+          mobileLobbyScreen.style.display = "flex";
         }
       }
     );
   }
 
+  socket.on("disconnect", () => {
+    if (connBanner) connBanner.classList.add("active");
+    // Immediately zero out active inputs & audio so nothing gets stuck while reconnecting
+    moveStick.active = false;
+    moveStick.pointerId = null;
+    moveStick.mx = 0;
+    moveStick.my = 0;
+    aimPad.active = false;
+    aimPad.pointerId = null;
+    mouseAim.charging = false;
+    mouseAim.canceled = false;
+    mouseAim.spaceCharging = false;
+    mouseAim.spaceCanceled = false;
+    keysDown.clear();
+    QuantumAudio.stopBeamCharge();
+  });
+
+  socket.on("connect_error", () => {
+    if (connBanner) connBanner.classList.add("active");
+  });
+
   socket.on("connect", () => {
+    if (connBanner) connBanner.classList.remove("active");
     if (roomCode && roomCode.length === 4) {
       attemptJoinRoom(roomCode);
     } else {
@@ -405,7 +475,7 @@
       mobileSettingsSummary.textContent = `Timer: ${tStr} • Target Win: ${s.targetWinEv} eV • Max HP: ${s.maxHpEv} eV • Cap: ${s.carriedCapEv} eV`;
     }
 
-    // Screen transitions
+    // Screen transitions across all 4 room states
     if (lobby.state === "lobby") {
       mobileArenaScreen.classList.remove("active");
       mobileCountdownModal.classList.remove("active");
@@ -413,6 +483,19 @@
       if (myPlayerId) {
         mobileLobbyScreen.style.display = "flex";
       }
+    } else if (lobby.state === "countdown") {
+      mobileCountdownModal.classList.add("active");
+      mobileCountdownNum.textContent = lobby.countdownTimer || 3;
+    } else if (lobby.state === "playing") {
+      joinCodeScreen.style.display = "none";
+      mobileLobbyScreen.style.display = "none";
+      mobileCountdownModal.classList.remove("active");
+      mobilePodiumModal.classList.remove("active");
+      mobileArenaScreen.classList.add("active");
+      resizeOverlayCanvas();
+    } else if (lobby.state === "ended") {
+      mobileCountdownModal.classList.remove("active");
+      mobilePodiumModal.classList.add("active");
     }
   }
 
@@ -480,50 +563,87 @@
     resizeOverlayCanvas();
   });
 
-  socket.on("arena:state", (snapshot) => {
+  // Reliable SFX & Visual Effects Channel
+  function processSfxAndHaptics(sfxList) {
+    if (!Array.isArray(sfxList) || sfxList.length === 0) return;
+    if (sfxList.some((e) => e.type === "match_victory")) {
+      lastVictorySoundMs = Date.now();
+    }
+    renderer.effects.ingestSfxEvents(sfxList);
+    QuantumAudio.processArenaSfx(sfxList, "player", myPlayerId);
+
+    sfxList.forEach((ev) => {
+      if (ev.playerId === myPlayerId) {
+        if (ev.type === "beam_hit") triggerHaptic(45);
+        else if (ev.type === "storm_hit") triggerHaptic(35);
+        else if (ev.type === "player_eliminated") triggerHaptic([80, 40, 120]);
+        else if (ev.type === "powerup_pickup") triggerHaptic(30);
+      }
+    });
+  }
+
+  socket.on("arena:sfx", processSfxAndHaptics);
+
+  function handleArenaSnapshot(snapshot) {
     latestArenaState = snapshot;
     renderer.ingestSnapshot(snapshot);
-    QuantumAudio.processArenaSfx(snapshot.sfx, "player", myPlayerId);
-
-    // Check haptic triggers for my player
-    if (Array.isArray(snapshot.sfx)) {
-      snapshot.sfx.forEach((ev) => {
-        if (ev.playerId === myPlayerId) {
-          if (ev.type === "beam_hit") triggerHaptic(45);
-          else if (ev.type === "storm_hit") triggerHaptic(35);
-          else if (ev.type === "player_eliminated") triggerHaptic([80, 40, 120]);
-          else if (ev.type === "powerup_pickup") triggerHaptic(30);
-        }
-      });
+    if (snapshot.sfx && snapshot.sfx.length > 0) {
+      processSfxAndHaptics(snapshot.sfx);
     }
 
-    // Update Compact Mobile Top HUD
-    if (snapshot.unlimitedTimer) {
-      hudMobileTimer.textContent = "∞";
-      hudMobileTimer.style.color = "#ffffff";
-    } else {
-      hudMobileTimer.textContent = QuantumShared.formatTimeMMSS(snapshot.timeRemaining);
+    // Update Compact Mobile Top HUD (only write DOM when values change)
+    const nextTimer = snapshot.unlimitedTimer
+      ? "∞"
+      : QuantumShared.formatTimeMMSS(snapshot.timeRemaining);
+    if (nextTimer !== lastHudTimer) {
+      lastHudTimer = nextTimer;
+      hudMobileTimer.textContent = nextTimer;
       hudMobileTimer.style.color =
-        snapshot.timeRemaining <= 15 ? "#ff4d63" : "#ffffff";
+        !snapshot.unlimitedTimer && snapshot.timeRemaining <= 15 ? "#ff4d63" : "#ffffff";
     }
 
     const me = (snapshot.players || []).find((p) => p.id === myPlayerId);
     if (me) {
       const effCap =
         (snapshot.carriedCapEv || 20) + (me.buff && me.buff.id === "overcharge" ? 15 : 0);
-      hudMobileHp.textContent = `${me.hpEv.toFixed(1)} / ${me.maxHpEv}`;
-      hudMobileHp.style.color =
+      const nextHp = `${me.hpEv.toFixed(1)} / ${me.maxHpEv}`;
+      const nextHpColor =
         me.hpEv > me.maxHpEv * 0.45 ? "#28f06a" : me.hpEv > me.maxHpEv * 0.22 ? "#ffbe18" : "#ff2e44";
-      hudMobileCarried.textContent = `${me.carriedEv.toFixed(1)} / ${effCap} eV`;
-      hudMobileBanked.textContent = `${me.bankedEv.toFixed(1)} / ${snapshot.targetWinEv} eV`;
+      if (nextHp !== lastHudHp) {
+        lastHudHp = nextHp;
+        hudMobileHp.textContent = nextHp;
+      }
+      if (nextHpColor !== lastHudHpColor) {
+        lastHudHpColor = nextHpColor;
+        hudMobileHp.style.color = nextHpColor;
+      }
+
+      const nextCarried = `${me.carriedEv.toFixed(1)} / ${effCap} eV`;
+      if (nextCarried !== lastHudCarried) {
+        lastHudCarried = nextCarried;
+        hudMobileCarried.textContent = nextCarried;
+      }
+
+      const nextBanked = `${me.bankedEv.toFixed(1)} / ${snapshot.targetWinEv} eV`;
+      if (nextBanked !== lastHudBanked) {
+        lastHudBanked = nextBanked;
+        hudMobileBanked.textContent = nextBanked;
+      }
 
       // Active Power-Up Pill
-      if (me.buff && me.buff.timer > 0) {
-        hudBuffPill.style.display = "inline-block";
-        hudBuffPill.style.borderColor = me.buff.hex || "#ffee2e";
-        hudBuffPill.textContent = `${me.buff.icon} ${me.buff.name} (${me.buff.timer.toFixed(1)}s)`;
-      } else {
-        hudBuffPill.style.display = "none";
+      const nextBuff =
+        me.buff && me.buff.timer > 0
+          ? `${me.buff.icon} ${me.buff.name} (${me.buff.timer.toFixed(1)}s)`
+          : "";
+      if (nextBuff !== lastHudBuff) {
+        lastHudBuff = nextBuff;
+        if (nextBuff) {
+          hudBuffPill.style.display = "inline-block";
+          hudBuffPill.style.borderColor = me.buff.hex || "#ffee2e";
+          hudBuffPill.textContent = nextBuff;
+        } else {
+          hudBuffPill.style.display = "none";
+        }
       }
 
       // Sync continuous beam charging audio synth
@@ -536,30 +656,50 @@
       QuantumAudio.updateBeamCharge(isChargingNow, me.chargeEv || 1.5, effCap);
     }
 
+    let nextToast = "";
+    let isStormToast = false;
     if (snapshot.storm) {
-      mobileEventToast.style.display = "block";
-      mobileEventToast.classList.add("storm-alert");
-      mobileEventToast.textContent =
+      isStormToast = true;
+      nextToast =
         snapshot.storm.phase === "telegraph"
           ? `⛈️ SUDDEN STORM IN ${snapshot.storm.timer.toFixed(1)}s — EVACUATE!`
           : `⛈️ QUANTUM STORM ACTIVE (${snapshot.storm.timer.toFixed(1)}s) — 4.5 eV/s!`;
     } else if (snapshot.excitation) {
-      mobileEventToast.style.display = "block";
-      mobileEventToast.classList.remove("storm-alert");
-      mobileEventToast.textContent =
+      nextToast =
         snapshot.excitation.phase === "telegraph"
           ? `⚡ EXCITATION SURGE IN ${snapshot.excitation.timer.toFixed(1)}s`
           : `⚡ EXCITATION SURGE ACTIVE (${snapshot.excitation.timer.toFixed(1)}s)!`;
-    } else {
-      mobileEventToast.style.display = "none";
-      mobileEventToast.classList.remove("storm-alert");
     }
 
-    renderer.drawMiniRadar(miniRadarCanvas, snapshot, myPlayerId);
-  });
+    if (nextToast !== lastToastText) {
+      lastToastText = nextToast;
+      if (nextToast) {
+        mobileEventToast.style.display = "block";
+        mobileEventToast.classList.toggle("storm-alert", isStormToast);
+        mobileEventToast.textContent = nextToast;
+      } else {
+        mobileEventToast.style.display = "none";
+        mobileEventToast.classList.remove("storm-alert");
+      }
+    }
 
-  socket.on("match:ended", (info) => {
+    // Throttle Mini-Radar rendering to max 12Hz (80ms)
+    const nowMs = performance.now();
+    if (nowMs - lastRadarDrawMs >= 80) {
+      lastRadarDrawMs = nowMs;
+      renderer.drawMiniRadar(miniRadarCanvas, snapshot, myPlayerId);
+    }
+  }
+
+  socket.on("arena:state", handleArenaSnapshot);
+
+  function showMobilePodium(info, playSound = true) {
+    if (!info) return;
     QuantumAudio.stopBeamCharge();
+    if (playSound && Date.now() - lastVictorySoundMs > 1000) {
+      lastVictorySoundMs = Date.now();
+      QuantumAudio.playVictory();
+    }
     mobilePodiumModal.classList.add("active");
     mobPodiumReason.textContent =
       info.reason === "target_energy"
@@ -594,7 +734,9 @@
       `
       )
       .join("");
-  });
+  }
+
+  socket.on("match:ended", (info) => showMobilePodium(info, true));
 
   socket.on("match:returnedToLobby", (lobby) => {
     QuantumAudio.stopBeamCharge();
@@ -623,11 +765,13 @@
 
   function updateMouseWorldAimAngle() {
     if (!mouseAim.visible || !latestArenaState) return;
-    const me = (latestArenaState.players || []).find((p) => p.id === myPlayerId);
+    const interpMe = renderer.getInterpolatedPlayer(myPlayerId);
+    const me = interpMe || (latestArenaState.players || []).find((p) => p.id === myPlayerId);
     if (!me) return;
-    const worldX = renderer.camX + (mouseAim.clientX - renderer.width * 0.5) / renderer.camScale;
-    const worldY = renderer.camY + (mouseAim.clientY - renderer.height * 0.5) / renderer.camScale;
-    aimPad.angle = Math.atan2(worldY - me.y, worldX - me.x);
+    const world = renderer.screenToWorld(mouseAim.clientX, mouseAim.clientY);
+    const px = typeof me.rx === "number" ? me.rx : me.x;
+    const py = typeof me.ry === "number" ? me.ry : me.y;
+    aimPad.angle = Math.atan2(world.y - py, world.x - px);
   }
 
   function emitBeamFire() {
@@ -811,10 +955,25 @@
   touchZoneRight.addEventListener("pointerup", releaseAimPad);
   touchZoneRight.addEventListener("pointercancel", releaseAimPad);
 
-  // Desktop Keyboard Controls (WASD / Arrows to glide, Spacebar to charge & fire, Esc/C to cancel)
+  // Desktop Keyboard Controls (WASD / Arrows to glide, Spacebar to charge & fire, Esc/C to cancel, H for Controls Guide)
   window.addEventListener("keydown", (e) => {
     if (!mobileArenaScreen.classList.contains("active")) return;
     if (isTouchMode) updateControlsGuideMode(false);
+
+    if (
+      e.code === "ArrowUp" ||
+      e.code === "ArrowDown" ||
+      e.code === "ArrowLeft" ||
+      e.code === "ArrowRight" ||
+      e.code === "Space"
+    ) {
+      e.preventDefault();
+    }
+
+    if (e.code === "KeyH" && arenaControlsGuide) {
+      arenaControlsGuide.classList.toggle("hidden");
+      return;
+    }
 
     if (e.code === "Escape" || e.code === "KeyC") {
       if (mouseAim.charging || mouseAim.spaceCharging) {
@@ -828,7 +987,6 @@
     }
 
     if (e.code === "Space") {
-      e.preventDefault();
       if (!mouseAim.spaceCharging) {
         mouseAim.spaceCharging = true;
         mouseAim.spaceCanceled = false;
@@ -853,7 +1011,7 @@
     keysDown.delete(e.code);
   });
 
-  // Transmit 60Hz Input Packets to Server
+  // Transmit 25Hz (40ms) Delta-Throttled Input Packets to Server (fireSeq/cancelSeq remain immediate)
   setInterval(() => {
     if (!mobileArenaScreen.classList.contains("active")) return;
 
@@ -869,13 +1027,29 @@
       (mouseAim.charging && !mouseAim.canceled) ||
       (mouseAim.spaceCharging && !mouseAim.spaceCanceled);
 
+    const now = Date.now();
+    const changed =
+      Math.abs(mv.mx - lastSentInput.mx) > 0.015 ||
+      Math.abs(mv.my - lastSentInput.my) > 0.015 ||
+      isAiming !== lastSentInput.aiming ||
+      (isAiming && Math.abs(aimPad.angle - lastSentInput.aimAngle) > 0.025) ||
+      now - lastSentInput.time >= 250;
+
+    if (!changed) return;
+
+    lastSentInput.mx = mv.mx;
+    lastSentInput.my = mv.my;
+    lastSentInput.aiming = isAiming;
+    lastSentInput.aimAngle = aimPad.angle;
+    lastSentInput.time = now;
+
     socket.emit("player:input", {
       mx: mv.mx,
       my: mv.my,
       aiming: isAiming,
       aimAngle: aimPad.angle
     });
-  }, 1000 / 60);
+  }, 40);
 
   // ==========================================================================
   // DRAW FLOATING JOYSTICK, CHARGE GAUGE & OFF-SCREEN DIRECTIONAL POINTERS
@@ -884,11 +1058,40 @@
     const ctx = controlsCtx;
     const w = window.innerWidth;
     const h = window.innerHeight;
-    ctx.clearRect(0, 0, w, h);
 
     const me =
       latestArenaState &&
       (latestArenaState.players || []).find((p) => p.id === myPlayerId);
+
+    const isDesktopAimVisible = !!(mouseAim.visible && !isTouchMode && me && me.alive);
+    const effCap =
+      ((latestArenaState && latestArenaState.carriedCapEv) || 20) +
+      (me && me.buff && me.buff.id === "overcharge" ? 15 : 0);
+    const hasBasePointer = !!(
+      me &&
+      me.alive &&
+      latestArenaState &&
+      (me.carriedEv >= effCap * 0.75 ||
+        (me.carriedEv >= 2 && me.bankedEv + me.carriedEv >= latestArenaState.targetWinEv))
+    );
+    const hasEventPointer = !!(
+      me &&
+      me.alive &&
+      latestArenaState &&
+      (latestArenaState.excitation || latestArenaState.storm)
+    );
+    const anythingActive =
+      moveStick.active || aimPad.active || isDesktopAimVisible || hasBasePointer || hasEventPointer;
+
+    if (!anythingActive) {
+      if (overlayWasActive) {
+        ctx.clearRect(0, 0, w, h);
+        overlayWasActive = false;
+      }
+      return;
+    }
+    overlayWasActive = true;
+    ctx.clearRect(0, 0, w, h);
 
     // 1. Left Floating Movement Joystick
     if (moveStick.active) {
@@ -1006,7 +1209,7 @@
       ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
       ctx.fill();
 
-      // Spectral charge arc around reticle while charging
+      // Spectral charge arc around reticle while charging (or dim low-energy hint)
       if (isMouseCharging && me.carriedEv >= 1.5) {
         const frac = Math.min(1, chargeEv / maxCharge);
         ctx.strokeStyle = spec.hex;
@@ -1019,6 +1222,11 @@
         ctx.fillStyle = spec.hex;
         ctx.textAlign = "center";
         ctx.fillText(`${chargeEv.toFixed(1)} eV`, cx, cy - 25);
+      } else if (isMouseCharging && me.carriedEv < 1.5) {
+        ctx.font = "700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.fillStyle = "rgba(255, 170, 185, 0.85)";
+        ctx.textAlign = "center";
+        ctx.fillText("NEED >= 1.5 eV", cx, cy + 28);
       }
       ctx.restore();
     }
@@ -1026,9 +1234,6 @@
     if (!me || !me.alive || !latestArenaState) return;
 
     // 3. Edge-of-Screen Arrow pointing to Home Base when Carried Energy >= 75% (or enough to win!)
-    const effCap =
-      (latestArenaState.carriedCapEv || 20) +
-      (me.buff && me.buff.id === "overcharge" ? 15 : 0);
     const shouldPointBase =
       me.carriedEv >= effCap * 0.75 ||
       (me.carriedEv >= 2 && me.bankedEv + me.carriedEv >= latestArenaState.targetWinEv);
@@ -1148,7 +1353,8 @@
           (mouseAim.spaceCharging && !mouseAim.spaceCanceled),
         angle: aimPad.angle
       };
-      renderer.render(dt, latestArenaState, myPlayerId, localAim);
+      const localInput = getCurrentMoveVector();
+      renderer.render(dt, latestArenaState, myPlayerId, localAim, localInput);
       renderControlsOverlay();
     }
 

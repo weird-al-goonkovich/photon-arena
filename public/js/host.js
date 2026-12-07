@@ -4,8 +4,16 @@
 (function () {
   "use strict";
 
-  const socket = io();
+  const socket = io({
+    transports: ["websocket", "polling"],
+    upgrade: true,
+    reconnection: true,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 400,
+    reconnectionDelayMax: 2500
+  });
   const HOST_STORAGE_KEY = "photon_arena_host_session";
+  const connBanner = document.getElementById("connBanner");
 
   let roomCode = null;
   let hostToken = null;
@@ -17,6 +25,12 @@
   let fpsValue = 60;
   let lastFpsTime = performance.now();
   let lastFrameTime = performance.now();
+  let lastLeaderboardUpdateMs = 0;
+  let lastLeaderboardHtml = "";
+  let lastTimerText = "";
+  let lastTargetText = "";
+  let lastToastText = "";
+  let lastVictorySoundMs = 0;
 
   // DOM References
   const hostLobbyView = document.getElementById("hostLobbyView");
@@ -133,8 +147,17 @@
     })
     .catch(() => {});
 
-  // Create or restore Host Room on socket connect
+  // Connection Status Banner & Create/Restore Host Room on connect
+  socket.on("disconnect", () => {
+    if (connBanner) connBanner.classList.add("active");
+  });
+
+  socket.on("connect_error", () => {
+    if (connBanner) connBanner.classList.add("active");
+  });
+
   socket.on("connect", () => {
+    if (connBanner) connBanner.classList.remove("active");
     let saved = null;
     try {
       saved = JSON.parse(sessionStorage.getItem(HOST_STORAGE_KEY) || "null");
@@ -148,6 +171,21 @@
       updateQrAndInviteDisplay(roomCode);
       if (res.lobby) {
         renderLobbyState(res.lobby);
+      }
+      if (res.roomState === "playing") {
+        countdownModal.classList.remove("active");
+        podiumModal.classList.remove("active");
+        hostLobbyView.style.display = "none";
+        hostSpectatorView.classList.add("active");
+        renderer.resize();
+        if (res.snapshot) {
+          handleArenaSnapshot(res.snapshot);
+        }
+      } else if (res.roomState === "ended" && res.winnerInfo) {
+        hostLobbyView.style.display = "none";
+        hostSpectatorView.classList.add("active");
+        renderer.resize();
+        showPodium(res.winnerInfo, false);
       }
     });
   });
@@ -169,6 +207,12 @@
     } else if (lobby.state === "countdown") {
       countdownModal.classList.add("active");
       countdownNum.textContent = lobby.countdownTimer || 3;
+    } else if (lobby.state === "playing") {
+      countdownModal.classList.remove("active");
+      podiumModal.classList.remove("active");
+      hostLobbyView.style.display = "none";
+      hostSpectatorView.classList.add("active");
+      renderer.resize();
     }
 
     // Sync settings UI controls
@@ -333,52 +377,81 @@
     hostTargetSub.textContent = `Target Win Energy: ${settings.targetWinEv} eV`;
   });
 
-  socket.on("arena:state", (snapshot) => {
+  // Reliable SFX & Visual Effects Channel (never dropped by volatile state updates)
+  socket.on("arena:sfx", (sfxList) => {
+    if (!Array.isArray(sfxList) || sfxList.length === 0) return;
+    if (sfxList.some((e) => e.type === "match_victory")) {
+      lastVictorySoundMs = Date.now();
+    }
+    renderer.effects.ingestSfxEvents(sfxList);
+    QuantumAudio.processArenaSfx(sfxList, "host", null);
+  });
+
+  function handleArenaSnapshot(snapshot) {
     latestArenaState = snapshot;
     renderer.ingestSnapshot(snapshot);
-    QuantumAudio.processArenaSfx(snapshot.sfx, "host", null);
-
-    // Update Timer Clock
-    if (snapshot.unlimitedTimer) {
-      hostTimerClock.textContent = "∞";
-      hostTimerBanner.classList.remove("urgent");
-    } else {
-      hostTimerClock.textContent = QuantumShared.formatTimeMMSS(snapshot.timeRemaining);
-      const isUrgent = snapshot.timeRemaining <= 15 && snapshot.timeRemaining > 0;
-      hostTimerBanner.classList.toggle("urgent", isUrgent);
+    if (snapshot.sfx && snapshot.sfx.length > 0) {
+      QuantumAudio.processArenaSfx(snapshot.sfx, "host", null);
     }
-    hostTargetSub.textContent = `Target Win Energy: ${snapshot.targetWinEv} eV`;
+
+    // Update Timer Clock only when text changes
+    const nextTimerText = snapshot.unlimitedTimer
+      ? "∞"
+      : QuantumShared.formatTimeMMSS(snapshot.timeRemaining);
+    if (nextTimerText !== lastTimerText) {
+      lastTimerText = nextTimerText;
+      hostTimerClock.textContent = nextTimerText;
+    }
+    const isUrgent = !snapshot.unlimitedTimer && snapshot.timeRemaining <= 15 && snapshot.timeRemaining > 0;
+    hostTimerBanner.classList.toggle("urgent", isUrgent);
+
+    const nextTargetText = `Target Win Energy: ${snapshot.targetWinEv} eV`;
+    if (nextTargetText !== lastTargetText) {
+      lastTargetText = nextTargetText;
+      hostTargetSub.textContent = nextTargetText;
+    }
 
     // Sudden Storm & Excitation Region Banner Toast
+    let nextToast = "";
+    let isStormToast = false;
     if (snapshot.storm) {
-      hostEventToast.style.display = "block";
-      hostEventToast.classList.add("storm-alert");
-      hostEventToast.textContent =
+      isStormToast = true;
+      nextToast =
         snapshot.storm.phase === "telegraph"
           ? `⛈️ SUDDEN QUANTUM STORM IN ${snapshot.storm.timer.toFixed(1)}s — EVACUATE DANGER ZONE!`
           : `⛈️ SUDDEN QUANTUM STORM ACTIVE (${snapshot.storm.timer.toFixed(1)}s) — 4.5 eV/s IONIZING DAMAGE!`;
     } else if (snapshot.excitation) {
-      hostEventToast.style.display = "block";
-      hostEventToast.classList.remove("storm-alert");
-      hostEventToast.textContent =
+      nextToast =
         snapshot.excitation.phase === "telegraph"
           ? `⚡ EXCITATION REGION IN ${snapshot.excitation.timer.toFixed(1)}s — PREPARE FOR HIGH-ENERGY SURGE!`
           : `⚡ EXCITATION REGION ACTIVE (${snapshot.excitation.timer.toFixed(1)}s) — GREEN / BLUE / VIOLET PHOTONS!`;
-    } else {
-      hostEventToast.style.display = "none";
-      hostEventToast.classList.remove("storm-alert");
     }
 
-    // Update Live Leaderboard
-    const sorted = [...(snapshot.players || [])].sort((a, b) => {
-      if (b.bankedEv !== a.bankedEv) return b.bankedEv - a.bankedEv;
-      return b.carriedEv - a.carriedEv;
-    });
+    if (nextToast !== lastToastText) {
+      lastToastText = nextToast;
+      if (nextToast) {
+        hostEventToast.style.display = "block";
+        hostEventToast.classList.toggle("storm-alert", isStormToast);
+        hostEventToast.textContent = nextToast;
+      } else {
+        hostEventToast.style.display = "none";
+        hostEventToast.classList.remove("storm-alert");
+      }
+    }
 
-    hostLeaderboardList.innerHTML = sorted
-      .map((p, idx) => {
-        const col = QuantumShared.getColorInfo(p.colorId);
-        return `
+    // Throttle Leaderboard DOM updates to max 8Hz (125ms) and skip identical writes
+    const nowMs = performance.now();
+    if (nowMs - lastLeaderboardUpdateMs >= 125) {
+      lastLeaderboardUpdateMs = nowMs;
+      const sorted = [...(snapshot.players || [])].sort((a, b) => {
+        if (b.bankedEv !== a.bankedEv) return b.bankedEv - a.bankedEv;
+        return b.carriedEv - a.carriedEv;
+      });
+
+      const nextHtml = sorted
+        .map((p, idx) => {
+          const col = QuantumShared.getColorInfo(p.colorId);
+          return `
           <div class="lb-row mono">
             <div style="display:flex; align-items:center; gap:7px; min-width:0;">
               <span style="color:var(--text-muted); width:16px;">#${idx + 1}</span>
@@ -393,11 +466,24 @@
             </div>
           </div>
         `;
-      })
-      .join("");
-  });
+        })
+        .join("");
 
-  socket.on("match:ended", (info) => {
+      if (nextHtml !== lastLeaderboardHtml) {
+        lastLeaderboardHtml = nextHtml;
+        hostLeaderboardList.innerHTML = nextHtml;
+      }
+    }
+  }
+
+  socket.on("arena:state", handleArenaSnapshot);
+
+  function showPodium(info, playSound = true) {
+    if (!info) return;
+    if (playSound && Date.now() - lastVictorySoundMs > 1000) {
+      lastVictorySoundMs = Date.now();
+      QuantumAudio.playVictory();
+    }
     podiumModal.classList.add("active");
     podiumReasonTag.textContent =
       info.reason === "target_energy"
@@ -428,7 +514,9 @@
       `
       )
       .join("");
-  });
+  }
+
+  socket.on("match:ended", (info) => showPodium(info, true));
 
   socket.on("match:returnedToLobby", (lobby) => {
     renderLobbyState(lobby);

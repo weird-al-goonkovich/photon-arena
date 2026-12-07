@@ -69,12 +69,13 @@ app.get("/api/network-info", (req, res) => {
 
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: {
-    origin: "*",
-    methods: ["GET", "POST"]
-  },
-  pingInterval: 5000,
-  pingTimeout: 15000
+  cors: { origin: "*", methods: ["GET", "POST"] },
+  transports: ["websocket", "polling"],
+  perMessageDeflate: false,
+  httpCompression: false,
+  pingInterval: 10000,
+  pingTimeout: 20000,
+  maxHttpBufferSize: 1e5
 });
 
 // ============================================================================
@@ -82,7 +83,7 @@ const io = new Server(server, {
 // ============================================================================
 const TICK_RATE = 60;
 const DT = 1 / TICK_RATE;
-const SNAPSHOT_INTERVAL = 2; // Broadcast compact state at 30Hz (interpolated at 60fps on client)
+const SNAPSHOT_INTERVAL = 3; // Broadcast compact volatile state at 20Hz (interpolated + predicted at 60/120fps on client)
 
 const ARENA_RADIUS = 1350;
 const OCTAGON_APOTHEM = ARENA_RADIUS * Math.cos(Math.PI / 8); // ~1247.24
@@ -131,12 +132,25 @@ const POWERUP_TYPES = [
 ];
 
 const STORM_RADIUS = 210;
-const STORM_BASE_CLEARANCE = 75;
+const STORM_BASE_CLEARANCE = 80;
+const STORM_HIT_SFX_INTERVAL = 0.45;
+const BEAM_SPEED = 1680;
+const TORNADO_BEAM_SPEED = 1120;
 const STORM_DAMAGE_PER_SEC = 4.5;
 const REPEL_RADIUS = 155;
 const REPEL_PUSH_FORCE = 780;
 const TORNADO_VORTEX_RADIUS = 195;
-const TORNADO_SUCTION_SPEED = 520;
+const TORNADO_SUCTION_SPEED = 560;
+
+// Exact point-to-segment distance for swept (anti-tunneling) beam collision
+function pointSegmentDistance(px, py, ax, ay, bx, by) {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const lenSq = abx * abx + aby * aby;
+  let t = lenSq > 0 ? ((px - ax) * abx + (py - ay) * aby) / lenSq : 0;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (ax + abx * t), py - (ay + aby * t));
+}
 
 const BOT_NAMES = [
   "GaN-Laser",
@@ -509,11 +523,12 @@ function triggerExcitationRegion(room) {
   });
 }
 
-function pickSafeStormPosition() {
-  const maxR = Math.max(80, OCTAGON_APOTHEM - STORM_RADIUS - 180);
+function pickSafeStormPosition(room) {
+  const maxR = Math.max(80, OCTAGON_APOTHEM - STORM_RADIUS - 170);
   const minDistFromBase = STORM_RADIUS + BASE_RADIUS + STORM_BASE_CLEARANCE;
+  const exc = room && room.excitation ? room.excitation : null;
 
-  for (let attempt = 0; attempt < 150; attempt++) {
+  for (let attempt = 0; attempt < 40; attempt++) {
     const r = Math.sqrt(Math.random()) * maxR;
     const theta = Math.random() * Math.PI * 2;
     const x = Math.cos(theta) * r;
@@ -527,6 +542,11 @@ function pickSafeStormPosition() {
         break;
       }
     }
+    if (safe && exc && attempt < 30) {
+      if (Math.hypot(x - exc.x, y - exc.y) < STORM_RADIUS + exc.radius + 40) {
+        safe = false;
+      }
+    }
     if (safe) {
       return { x, y };
     }
@@ -535,7 +555,7 @@ function pickSafeStormPosition() {
 }
 
 function triggerSuddenStorm(room) {
-  const pos = pickSafeStormPosition();
+  const pos = pickSafeStormPosition(room);
   room.storm = {
     id: room.nextStormId++,
     x: pos.x,
@@ -734,6 +754,8 @@ function firePlayerBeam(room, player, angle) {
 
   const isRicochet = !!(player.activeBuff && player.activeBuff.id === "ricochet");
   const isTornado = !!(player.activeBuff && player.activeBuff.id === "tornado");
+  const beamSpeed = isTornado ? TORNADO_BEAM_SPEED : BEAM_SPEED;
+  const beamMaxDist = isRicochet ? 1600 : isTornado ? 1150 : 940;
 
   const muzzleDist = PLAYER_RADIUS + 10;
   const beam = {
@@ -744,14 +766,14 @@ function firePlayerBeam(room, player, angle) {
     y: player.y + Math.sin(angle) * muzzleDist,
     startX: player.x + Math.cos(angle) * muzzleDist,
     startY: player.y + Math.sin(angle) * muzzleDist,
-    vx: Math.cos(angle) * 1680,
-    vy: Math.sin(angle) * 1680,
+    vx: Math.cos(angle) * beamSpeed,
+    vy: Math.sin(angle) * beamSpeed,
     angle,
     ev: firedEv,
     hex: isRicochet ? "#00ffd5" : isTornado ? "#c084fc" : getBeamSpectralHex(firedEv),
     radius: Math.min(22, 7 + firedEv * 0.85),
     traveled: 0,
-    maxDist: isRicochet ? 1550 : 940,
+    maxDist: beamMaxDist,
     isRicochet,
     bouncesLeft: isRicochet ? 3 : 0,
     isTornado,
@@ -760,10 +782,10 @@ function firePlayerBeam(room, player, angle) {
   room.beams.push(beam);
 
   room.sfxQueue.push({
-    type: "beam_fire",
+    type: isTornado ? "tornado_fire" : "beam_fire",
     playerId: player.id,
-    x: player.x,
-    y: player.y,
+    x: Math.round(player.x),
+    y: Math.round(player.y),
     ev: firedEv
   });
 }
@@ -838,7 +860,108 @@ function finishMatch(room, reason, triggerPlayer = null) {
     winnerId: winner ? winner.id : null
   });
 
+  if (room.sfxQueue.length > 0) {
+    io.to(room.code).emit("arena:sfx", room.sfxQueue);
+    room.sfxQueue = [];
+  }
+
   io.to(room.code).emit("match:ended", room.winnerInfo);
+}
+
+function buildArenaSnapshot(room) {
+  return {
+    t: Date.now(),
+    timeRemaining: Number(room.timeRemaining.toFixed(1)),
+    unlimitedTimer: room.settings.unlimitedTimer,
+    targetWinEv: room.settings.targetWinEv,
+    carriedCapEv: room.settings.carriedCapEv,
+    players: Array.from(room.players.values()).map((p) => ({
+      id: p.id,
+      slot: p.slot,
+      name: p.name,
+      colorId: p.colorId,
+      isBot: p.isBot,
+      x: Math.round(p.x),
+      y: Math.round(p.y),
+      vx: Math.round(p.vx),
+      vy: Math.round(p.vy),
+      angle: Number(p.angle.toFixed(2)),
+      hpEv: Number(p.hpEv.toFixed(1)),
+      maxHpEv: p.maxHpEv,
+      carriedEv: Number(p.carriedEv.toFixed(1)),
+      bankedEv: Number(p.bankedEv.toFixed(1)),
+      alive: p.alive,
+      respawnTimer: Number(p.respawnTimer.toFixed(1)),
+      invuln: p.invulnTimer > 0,
+      charging: p.charging,
+      chargeEv: Number(p.chargeEv.toFixed(1)),
+      aimAngle: Number(p.aimAngle.toFixed(2)),
+      shieldEv: Number(p.shieldEv.toFixed(1)),
+      buff: p.activeBuff
+        ? {
+            id: p.activeBuff.id,
+            name: p.activeBuff.name,
+            icon: p.activeBuff.icon,
+            timer: Number(p.activeBuff.timer.toFixed(1)),
+            max: p.activeBuff.maxDuration,
+            hex: p.activeBuff.hex
+          }
+        : null,
+      elims: p.eliminations
+    })),
+    photons: room.photons.map((ph) => [
+      ph.id,
+      Math.round(ph.x),
+      Math.round(ph.y),
+      ph.tierId,
+      ph.ev
+    ]),
+    powerUps: room.powerUps.map((pu) => ({
+      id: pu.id,
+      typeId: pu.typeId,
+      name: pu.name,
+      icon: pu.icon,
+      hex: pu.hex,
+      x: Math.round(pu.x),
+      y: Math.round(pu.y)
+    })),
+    beams: room.beams.map((bm) => ({
+      id: bm.id,
+      ownerId: bm.ownerId,
+      x: Math.round(bm.x),
+      y: Math.round(bm.y),
+      startX: Math.round(bm.startX),
+      startY: Math.round(bm.startY),
+      angle: Number(bm.angle.toFixed(2)),
+      ev: bm.ev,
+      hex: bm.hex,
+      r: Math.round(bm.radius),
+      isRicochet: !!bm.isRicochet,
+      bouncesLeft: bm.bouncesLeft || 0,
+      isTornado: !!bm.isTornado,
+      vortexRadius: bm.vortexRadius || 0
+    })),
+    excitation: room.excitation
+      ? {
+          id: room.excitation.id,
+          x: Math.round(room.excitation.x),
+          y: Math.round(room.excitation.y),
+          radius: room.excitation.radius,
+          phase: room.excitation.phase,
+          timer: Number(room.excitation.timer.toFixed(1))
+        }
+      : null,
+    storm: room.storm
+      ? {
+          id: room.storm.id,
+          x: Math.round(room.storm.x),
+          y: Math.round(room.storm.y),
+          radius: room.storm.radius,
+          phase: room.storm.phase,
+          timer: Number(room.storm.timer.toFixed(1))
+        }
+      : null
+  };
 }
 
 // ============================================================================
@@ -1166,12 +1289,12 @@ function updateRoomTick(room, dt) {
         }
 
         if (p.stormHitSoundCooldown <= 0) {
-          p.stormHitSoundCooldown = 0.36;
+          p.stormHitSoundCooldown = STORM_HIT_SFX_INTERVAL;
           room.sfxQueue.push({
             type: "storm_hit",
             playerId: p.id,
-            x: p.x,
-            y: p.y
+            x: Math.round(p.x),
+            y: Math.round(p.y)
           });
         }
 
@@ -1260,31 +1383,36 @@ function updateRoomTick(room, dt) {
     }
   }
 
-  // 7. Update Fired Sinusoidal Photon Beams, Ricochet Wall Bounces, Repel Deflection, Tornado Suction & Hits
+  // 7. Update Fired Sinusoidal Photon Beams, Swept Collision, Ricochet Wall Bounces, Repel Deflection & Tornado Suction
   for (let i = room.beams.length - 1; i >= 0; i--) {
     const bm = room.beams[i];
+    const prevX = bm.x;
+    const prevY = bm.y;
     const stepX = bm.vx * dt;
     const stepY = bm.vy * dt;
     bm.x += stepX;
     bm.y += stepY;
     bm.traveled += Math.hypot(stepX, stepY);
 
-    // Tornado Bullet Power-Up: Centripetal suction pull on nearby enemies & loose photons
+    // Tornado Bullet Power-Up: Centripetal + slight tangential suction pull on nearby enemies & loose photons
     if (bm.isTornado && bm.vortexRadius > 0) {
       for (const p of room.players.values()) {
-        if (p.id === bm.ownerId || !p.alive) continue;
+        if (p.id === bm.ownerId || !p.alive || p.invulnTimer > 0) continue;
+        if (p.activeBuff && p.activeBuff.id === "repel") continue;
         const dx = bm.x - p.x;
         const dy = bm.y - p.y;
         const dist = Math.hypot(dx, dy);
         if (dist > 6 && dist < bm.vortexRadius) {
           const nx = dx / dist;
           const ny = dy / dist;
+          const tx = -ny;
+          const ty = nx;
           const factor = 1 - dist / bm.vortexRadius;
           const pull = TORNADO_SUCTION_SPEED * (0.45 + 0.55 * factor);
-          p.vx += nx * pull * dt * 4.5;
-          p.vy += ny * pull * dt * 4.5;
-          p.x += nx * pull * dt * 0.4;
-          p.y += ny * pull * dt * 0.4;
+          p.vx += (nx * 0.85 + tx * 0.25) * pull * dt * 4.5;
+          p.vy += (ny * 0.85 + ty * 0.25) * pull * dt * 4.5;
+          p.x += (nx * 0.85 + tx * 0.25) * pull * dt * 0.4;
+          p.y += (ny * 0.85 + ty * 0.25) * pull * dt * 0.4;
           const cl = clampToOctagon(p.x, p.y, PLAYER_RADIUS + 4);
           p.x = cl.x;
           p.y = cl.y;
@@ -1302,26 +1430,26 @@ function updateRoomTick(room, dt) {
       }
     }
 
-    // Repel Field Power-Up: Deflect incoming enemy beams and flip ownerId
+    // Repel Field Power-Up: Deflect incoming enemy beams radially outward and flip ownerId
     let deflected = false;
     for (const p of room.players.values()) {
       if (p.id === bm.ownerId || !p.alive) continue;
       if (p.activeBuff && p.activeBuff.id === "repel") {
-        const dx = bm.x - p.x;
-        const dy = bm.y - p.y;
-        const dist = Math.hypot(dx, dy);
+        const dist = pointSegmentDistance(p.x, p.y, prevX, prevY, bm.x, bm.y);
         if (dist <= REPEL_RADIUS) {
           const prevOwner = bm.ownerId;
-          const speed = Math.hypot(bm.vx, bm.vy) || 1680;
-          const nx = dist > 1 ? dx / dist : -Math.cos(bm.angle);
-          const ny = dist > 1 ? dy / dist : -Math.sin(bm.angle);
-          bm.vx = nx * speed;
-          bm.vy = ny * speed;
+          const dx = bm.x - p.x;
+          const dy = bm.y - p.y;
+          const dNow = Math.hypot(dx, dy);
+          const nx = dNow > 1 ? dx / dNow : -Math.cos(bm.angle);
+          const ny = dNow > 1 ? dy / dNow : -Math.sin(bm.angle);
+          bm.vx = nx * BEAM_SPEED;
+          bm.vy = ny * BEAM_SPEED;
           bm.angle = Math.atan2(bm.vy, bm.vx);
           bm.ownerId = p.id;
           bm.ownerColorId = p.colorId;
-          bm.x = p.x + nx * (REPEL_RADIUS + 8);
-          bm.y = p.y + ny * (REPEL_RADIUS + 8);
+          bm.x = p.x + nx * (REPEL_RADIUS + 6);
+          bm.y = p.y + ny * (REPEL_RADIUS + 6);
           bm.startX = bm.x;
           bm.startY = bm.y;
           bm.traveled = 0;
@@ -1329,8 +1457,8 @@ function updateRoomTick(room, dt) {
             type: "shield_deflect",
             playerId: p.id,
             attackerId: prevOwner,
-            x: bm.x,
-            y: bm.y
+            x: Math.round(bm.x),
+            y: Math.round(bm.y)
           });
           deflected = true;
           break;
@@ -1361,7 +1489,7 @@ function updateRoomTick(room, dt) {
           bm.vy -= 2 * dot * n.ny;
         }
         bm.angle = Math.atan2(bm.vy, bm.vx);
-        const clampedPos = clampToOctagon(bm.x, bm.y, 12);
+        const clampedPos = clampToOctagon(bm.x, bm.y, 10);
         bm.x = clampedPos.x;
         bm.y = clampedPos.y;
         bm.startX = bm.x;
@@ -1370,8 +1498,8 @@ function updateRoomTick(room, dt) {
         room.sfxQueue.push({
           type: "ricochet_bounce",
           playerId: bm.ownerId,
-          x: bm.x,
-          y: bm.y
+          x: Math.round(bm.x),
+          y: Math.round(bm.y)
         });
       } else {
         room.beams.splice(i, 1);
@@ -1384,11 +1512,11 @@ function updateRoomTick(room, dt) {
       continue;
     }
 
-    // Check hit against rival players
+    // Swept continuous collision check against rival players (prevents fast-beam tunneling)
     let hitVictim = null;
     for (const p of room.players.values()) {
       if (p.id === bm.ownerId || !p.alive) continue;
-      const d = Math.hypot(p.x - bm.x, p.y - bm.y);
+      const d = pointSegmentDistance(p.x, p.y, prevX, prevY, bm.x, bm.y);
       if (d <= PLAYER_RADIUS + bm.radius) {
         hitVictim = p;
         break;
@@ -1463,105 +1591,14 @@ function updateRoomTick(room, dt) {
     }
   }
 
-  // 8. Broadcast Compact State Snapshot
+  // 8. Broadcast Reliable SFX Events & Volatile Compact 20Hz State Snapshot
   if (room.tickCount % SNAPSHOT_INTERVAL === 0) {
-    const snapshot = {
-      t: Date.now(),
-      timeRemaining: Number(room.timeRemaining.toFixed(1)),
-      unlimitedTimer: room.settings.unlimitedTimer,
-      targetWinEv: room.settings.targetWinEv,
-      carriedCapEv: room.settings.carriedCapEv,
-      players: Array.from(room.players.values()).map((p) => ({
-        id: p.id,
-        slot: p.slot,
-        name: p.name,
-        colorId: p.colorId,
-        isBot: p.isBot,
-        x: Math.round(p.x * 10) / 10,
-        y: Math.round(p.y * 10) / 10,
-        vx: Math.round(p.vx),
-        vy: Math.round(p.vy),
-        angle: Number(p.angle.toFixed(2)),
-        hpEv: Number(p.hpEv.toFixed(1)),
-        maxHpEv: p.maxHpEv,
-        carriedEv: Number(p.carriedEv.toFixed(1)),
-        bankedEv: Number(p.bankedEv.toFixed(1)),
-        alive: p.alive,
-        respawnTimer: Number(p.respawnTimer.toFixed(1)),
-        invuln: p.invulnTimer > 0,
-        charging: p.charging,
-        chargeEv: Number(p.chargeEv.toFixed(1)),
-        aimAngle: Number(p.aimAngle.toFixed(2)),
-        shieldEv: Number(p.shieldEv.toFixed(1)),
-        buff: p.activeBuff
-          ? {
-              id: p.activeBuff.id,
-              name: p.activeBuff.name,
-              icon: p.activeBuff.icon,
-              timer: Number(p.activeBuff.timer.toFixed(1)),
-              max: p.activeBuff.maxDuration,
-              hex: p.activeBuff.hex
-            }
-          : null,
-        elims: p.eliminations
-      })),
-      photons: room.photons.map((ph) => [
-        ph.id,
-        Math.round(ph.x),
-        Math.round(ph.y),
-        ph.tierId,
-        ph.ev
-      ]),
-      powerUps: room.powerUps.map((pu) => ({
-        id: pu.id,
-        typeId: pu.typeId,
-        name: pu.name,
-        icon: pu.icon,
-        hex: pu.hex,
-        x: Math.round(pu.x),
-        y: Math.round(pu.y)
-      })),
-      beams: room.beams.map((bm) => ({
-        id: bm.id,
-        ownerId: bm.ownerId,
-        x: Math.round(bm.x),
-        y: Math.round(bm.y),
-        startX: Math.round(bm.startX),
-        startY: Math.round(bm.startY),
-        angle: Number(bm.angle.toFixed(2)),
-        ev: bm.ev,
-        hex: bm.hex,
-        r: bm.radius,
-        isRicochet: !!bm.isRicochet,
-        bouncesLeft: bm.bouncesLeft || 0,
-        isTornado: !!bm.isTornado,
-        vortexRadius: bm.vortexRadius || 0
-      })),
-      excitation: room.excitation
-        ? {
-            id: room.excitation.id,
-            x: Math.round(room.excitation.x),
-            y: Math.round(room.excitation.y),
-            radius: room.excitation.radius,
-            phase: room.excitation.phase,
-            timer: Number(room.excitation.timer.toFixed(1))
-          }
-        : null,
-      storm: room.storm
-        ? {
-            id: room.storm.id,
-            x: Math.round(room.storm.x),
-            y: Math.round(room.storm.y),
-            radius: room.storm.radius,
-            phase: room.storm.phase,
-            timer: Number(room.storm.timer.toFixed(1))
-          }
-        : null,
-      sfx: room.sfxQueue
-    };
-
-    room.sfxQueue = [];
-    io.to(room.code).emit("arena:state", snapshot);
+    if (room.sfxQueue.length > 0) {
+      io.to(room.code).emit("arena:sfx", room.sfxQueue);
+      room.sfxQueue = [];
+    }
+    const snapshot = buildArenaSnapshot(room);
+    io.to(room.code).volatile.emit("arena:state", snapshot);
   }
 }
 
@@ -1602,11 +1639,16 @@ io.on("connection", (socket) => {
         ok: true,
         roomCode: room.code,
         hostToken: room.hostToken,
+        roomState: room.state,
         lobby: serializeLobbyState(room),
-        bases: HOME_BASES
+        bases: HOME_BASES,
+        snapshot: room.state === "playing" ? buildArenaSnapshot(room) : null,
+        winnerInfo: room.state === "ended" ? room.winnerInfo : null
       });
     }
-    broadcastLobbyState(room);
+    if (room.state === "lobby") {
+      broadcastLobbyState(room);
+    }
   });
 
   // Host updates match settings
@@ -1809,6 +1851,7 @@ io.on("connection", (socket) => {
       cb({
         ok: true,
         roomCode: room.code,
+        roomState: room.state,
         playerId: player.id,
         sessionToken: player.sessionToken,
         slot: player.slot,
@@ -1816,11 +1859,20 @@ io.on("connection", (socket) => {
         colorId: player.colorId,
         ready: player.ready,
         lobby: serializeLobbyState(room),
-        bases: HOME_BASES
+        bases: HOME_BASES,
+        snapshot: room.state === "playing" ? buildArenaSnapshot(room) : null,
+        winnerInfo: room.state === "ended" ? room.winnerInfo : null
       });
     }
 
-    broadcastLobbyState(room);
+    if (room.state === "lobby" || room.state === "countdown") {
+      broadcastLobbyState(room);
+    } else {
+      io.to(room.code).emit("room:playerStatus", {
+        playerId: player.id,
+        connected: true
+      });
+    }
   });
 
   // Player updates Custom Name or Exclusive Custom Color in Pre-Game Lobby
@@ -1957,17 +2009,42 @@ io.on("connection", (socket) => {
       p.input.moveX = 0;
       p.input.moveY = 0;
       p.input.aiming = false;
-      broadcastLobbyState(room);
+      if (room.state === "lobby" || room.state === "countdown") {
+        broadcastLobbyState(room);
+      } else {
+        io.to(room.code).emit("room:playerStatus", {
+          playerId: p.id,
+          connected: false
+        });
+      }
     }
   });
 });
 
 // ============================================================================
-// MASTER 60Hz GAME LOOP & EMPTY ROOM GARBAGE COLLECTOR
+// REAL-TIME FIXED-TIMESTEP ACCUMULATOR 60Hz GAME LOOP & EMPTY ROOM GC
 // ============================================================================
+let lastTickMs = Date.now();
+let tickAccumulator = 0;
+
 setInterval(() => {
-  for (const room of rooms.values()) {
-    updateRoomTick(room, DT);
+  const now = Date.now();
+  const frameDt = Math.min(0.1, Math.max(0, (now - lastTickMs) / 1000));
+  lastTickMs = now;
+  tickAccumulator += frameDt;
+
+  let steps = 0;
+  while (tickAccumulator >= DT && steps < 4) {
+    tickAccumulator -= DT;
+    steps++;
+    for (const room of rooms.values()) {
+      // Skip idle rooms in lobby/ended or with zero connected humans and no live host socket
+      if (room.state === "lobby" || room.state === "ended") continue;
+      const anyHumanConnected = Array.from(room.players.values()).some((p) => !p.isBot && p.connected);
+      const hostAlive = room.hostSocketId && io.sockets.sockets.has(room.hostSocketId);
+      if (!anyHumanConnected && !hostAlive) continue;
+      updateRoomTick(room, DT);
+    }
   }
 }, 1000 / TICK_RATE);
 

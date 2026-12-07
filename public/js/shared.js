@@ -39,8 +39,9 @@
     violet: { id: "violet", label: "3.4 eV", ev: 3.4, nm: 365, hex: "#c86bff", rgb: "200, 107, 255", r: 13.0 }
   };
 
-  // Precompute 8 Octagon Vertices (rotated by pi/8 so the 8 flat edges sit at k * pi/4)
+  // Precompute 8 Octagon Vertices, Wall Normals, and Home Bases
   const OCTAGON_VERTICES = [];
+  const OCTAGON_NORMALS = [];
   const HOME_BASES = [];
   for (let k = 0; k < 8; k++) {
     const vAngle = k * (Math.PI / 4) + Math.PI / 8;
@@ -49,6 +50,10 @@
       y: Math.sin(vAngle) * ARENA_RADIUS
     });
     const bAngle = k * (Math.PI / 4);
+    OCTAGON_NORMALS.push({
+      nx: Math.cos(bAngle),
+      ny: Math.sin(bAngle)
+    });
     HOME_BASES.push({
       slot: k,
       x: Math.cos(bAngle) * BASE_DIST,
@@ -56,6 +61,22 @@
       angle: bAngle,
       radius: BASE_RADIUS
     });
+  }
+
+  function clampToOctagon(x, y, margin = 24) {
+    const limit = OCTAGON_APOTHEM - margin;
+    let px = x;
+    let py = y;
+    for (let k = 0; k < 8; k++) {
+      const n = OCTAGON_NORMALS[k];
+      const dot = px * n.nx + py * n.ny;
+      if (dot > limit) {
+        const excess = dot - limit;
+        px -= excess * n.nx;
+        py -= excess * n.ny;
+      }
+    }
+    return { x: px, y: py };
   }
 
   function getColorInfo(colorId) {
@@ -239,6 +260,9 @@
         } else if (ev.type === "storm_hit") {
           this.spawnBurst(ev.x, ev.y, 7, 150, "#ffaa2e");
           this.spawnRing(ev.x, ev.y, 10, 48, "#ff3b5c", 2.0);
+        } else if (ev.type === "tornado_fire") {
+          this.spawnBurst(ev.x, ev.y, 8, 130, "#c084fc");
+          this.spawnRing(ev.x, ev.y, 10, 62, "#c084fc", 2.4);
         }
       }
     }
@@ -308,13 +332,90 @@
       this.effects = new EffectsPool();
       this.interpPlayers = new Map();
       this.interpPhotons = new Map();
+      this.floorCache = null;
+      this.floorCacheHalfWorld = ARENA_RADIUS + 40;
       SpriteCache.build();
+      this.buildFloorCache();
       this.resize();
+    }
+
+    buildFloorCache() {
+      // Pre-render static dark octagon, coordinate grid, and luminous cyan border once
+      const texSize = 1400;
+      const c = document.createElement("canvas");
+      c.width = texSize;
+      c.height = texSize;
+      const g = c.getContext("2d");
+      const halfWorld = this.floorCacheHalfWorld;
+      const scale = texSize / (halfWorld * 2);
+
+      g.save();
+      g.translate(texSize * 0.5, texSize * 0.5);
+      g.scale(scale, scale);
+
+      // Octagon fill + clip for static grid
+      g.save();
+      g.beginPath();
+      OCTAGON_VERTICES.forEach((v, idx) => {
+        if (idx === 0) g.moveTo(v.x, v.y);
+        else g.lineTo(v.x, v.y);
+      });
+      g.closePath();
+      g.fillStyle = "#070c1e";
+      g.fill();
+      g.clip();
+
+      const step = 120;
+      g.strokeStyle = "rgba(95, 175, 255, 0.075)";
+      g.lineWidth = 1.6;
+      g.beginPath();
+      for (let x = -ARENA_RADIUS; x <= ARENA_RADIUS; x += step) {
+        g.moveTo(x, -ARENA_RADIUS);
+        g.lineTo(x, ARENA_RADIUS);
+      }
+      for (let y = -ARENA_RADIUS; y <= ARENA_RADIUS; y += step) {
+        g.moveTo(-ARENA_RADIUS, y);
+        g.lineTo(ARENA_RADIUS, y);
+      }
+      g.stroke();
+      g.restore();
+
+      // Luminous Quantum Octagon Outer Barrier
+      g.beginPath();
+      OCTAGON_VERTICES.forEach((v, idx) => {
+        if (idx === 0) g.moveTo(v.x, v.y);
+        else g.lineTo(v.x, v.y);
+      });
+      g.closePath();
+      g.strokeStyle = "rgba(78, 242, 255, 0.26)";
+      g.lineWidth = 14;
+      g.stroke();
+      g.strokeStyle = "#4ef2ff";
+      g.lineWidth = 3.6;
+      g.stroke();
+
+      g.restore();
+      this.floorCache = c;
+    }
+
+    screenToWorld(clientX, clientY) {
+      const rect = this.canvas.getBoundingClientRect();
+      const sx = clientX - rect.left;
+      const sy = clientY - rect.top;
+      return {
+        x: this.camX + (sx - this.width * 0.5) / this.camScale,
+        y: this.camY + (sy - this.height * 0.5) / this.camScale
+      };
+    }
+
+    getInterpolatedPlayer(playerId) {
+      return this.interpPlayers.get(playerId) || null;
     }
 
     resize() {
       const rect = this.canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const maxDpr = window.innerWidth < 900 ? 1.5 : 2;
+      const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
       this.width = Math.max(300, rect.width || window.innerWidth);
       this.height = Math.max(240, rect.height || window.innerHeight);
       this.canvas.width = Math.round(this.width * dpr);
@@ -324,7 +425,9 @@
 
     ingestSnapshot(snapshot) {
       if (!snapshot) return;
-      this.effects.ingestSfxEvents(snapshot.sfx);
+      if (snapshot.sfx) {
+        this.effects.ingestSfxEvents(snapshot.sfx);
+      }
 
       const seenPlayers = new Set();
       (snapshot.players || []).forEach((p) => {
@@ -335,6 +438,8 @@
             ...p,
             rx: p.x,
             ry: p.y,
+            pvx: p.vx || 0,
+            pvy: p.vy || 0,
             trailTimer: 0
           });
         } else {
@@ -362,7 +467,7 @@
       }
     }
 
-    render(dt, state, myPlayerId = null, localAimState = null) {
+    render(dt, state, myPlayerId = null, localAimState = null, localInput = null) {
       this.time += dt;
       const ctx = this.ctx;
       const w = this.width;
@@ -371,15 +476,66 @@
       ctx.fillStyle = "#04060e";
       ctx.fillRect(0, 0, w, h);
 
+      const remoteSmooth = 1 - Math.exp(-20 * dt);
+      const localReconcile = 1 - Math.exp(-10 * dt);
       let myPlayer = null;
+
       for (const p of this.interpPlayers.values()) {
-        const lerpRate = Math.min(1, dt * 18);
-        p.rx += (p.x + (p.vx || 0) * 0.016 - p.rx) * lerpRate;
-        p.ry += (p.y + (p.vy || 0) * 0.016 - p.ry) * lerpRate;
-        if (p.id === myPlayerId) {
+        if (p.id === myPlayerId && p.alive) {
           myPlayer = p;
+          // Client-side local movement prediction using exact server.js constants
+          const hasSpeedBoost = p.buff && p.buff.id === "speed";
+          const maxSpeed = hasSpeedBoost ? 475 : 328;
+          const accel = hasSpeedBoost ? 14.5 : 9.2;
+
+          let ix = localInput ? localInput.mx || 0 : 0;
+          let iy = localInput ? localInput.my || 0 : 0;
+          const mag = Math.hypot(ix, iy);
+          if (mag > 1) {
+            ix /= mag;
+            iy /= mag;
+          }
+
+          if (typeof p.pvx !== "number") p.pvx = p.vx || 0;
+          if (typeof p.pvy !== "number") p.pvy = p.vy || 0;
+
+          const tvx = ix * maxSpeed;
+          const tvy = iy * maxSpeed;
+          const velBlend = 1 - Math.exp(-accel * dt);
+          p.pvx += (tvx - p.pvx) * velBlend;
+          p.pvy += (tvy - p.pvy) * velBlend;
+
+          p.rx += p.pvx * dt;
+          p.ry += p.pvy * dt;
+
+          const cl = clampToOctagon(p.rx, p.ry, PLAYER_RADIUS + 4);
+          p.rx = cl.x;
+          p.ry = cl.y;
+
+          // Smoothly reconcile predicted position toward authoritative server position
+          const err = Math.hypot(p.x - p.rx, p.y - p.ry);
+          if (err > 140) {
+            p.rx = p.x;
+            p.ry = p.y;
+            p.pvx = p.vx || 0;
+            p.pvy = p.vy || 0;
+          } else {
+            p.rx += (p.x - p.rx) * localReconcile;
+            p.ry += (p.y - p.ry) * localReconcile;
+          }
+        } else {
+          if (p.id === myPlayerId) myPlayer = p;
+          // Light capped velocity lead (0.025s) + frame-rate-independent smoothing
+          const leadX = Math.max(-18, Math.min(18, (p.vx || 0) * 0.025));
+          const leadY = Math.max(-18, Math.min(18, (p.vy || 0) * 0.025));
+          p.rx += (p.x + leadX - p.rx) * remoteSmooth;
+          p.ry += (p.y + leadY - p.ry) * remoteSmooth;
+          p.pvx = p.vx || 0;
+          p.pvy = p.vy || 0;
         }
-        if (p.alive && Math.hypot(p.vx || 0, p.vy || 0) > 45) {
+
+        const speedNow = Math.hypot(p.pvx || p.vx || 0, p.pvy || p.vy || 0);
+        if (p.alive && speedNow > 45) {
           p.trailTimer = (p.trailTimer || 0) + dt;
           if (p.trailTimer >= 0.045) {
             p.trailTimer = 0;
@@ -404,9 +560,11 @@
         this.camY = 0;
       } else {
         const targetZoom = Math.min(w, h) < 550 ? 0.68 : 0.82;
-        this.camScale += (targetZoom - this.camScale) * Math.min(1, dt * 8);
-        this.camX += (myPlayer.rx - this.camX) * Math.min(1, dt * 14);
-        this.camY += (myPlayer.ry - this.camY) * Math.min(1, dt * 14);
+        const zoomSmooth = 1 - Math.exp(-8 * dt);
+        const camSmooth = 1 - Math.exp(-14 * dt);
+        this.camScale += (targetZoom - this.camScale) * zoomSmooth;
+        this.camX += (myPlayer.rx - this.camX) * camSmooth;
+        this.camY += (myPlayer.ry - this.camY) * camSmooth;
       }
 
       const halfWorldW = (w * 0.5) / this.camScale + 140;
@@ -451,72 +609,23 @@
       ctx.restore();
     }
 
-    drawOctagonArenaFloor(ctx, viewBounds) {
+    drawOctagonArenaFloor(ctx) {
+      // Single drawImage stamp of pre-rendered octagon floor, grid & glowing border
+      if (this.floorCache) {
+        const hw = this.floorCacheHalfWorld;
+        ctx.drawImage(this.floorCache, -hw, -hw, hw * 2, hw * 2);
+      }
+
+      // Lightweight animated pulsing center field rings (no per-frame clip or grid loops)
       ctx.save();
-      ctx.beginPath();
-      OCTAGON_VERTICES.forEach((v, idx) => {
-        if (idx === 0) ctx.moveTo(v.x, v.y);
-        else ctx.lineTo(v.x, v.y);
-      });
-      ctx.closePath();
-
-      ctx.fillStyle = "#070c1e";
-      ctx.fill();
-      ctx.clip();
-
-      const step = 120;
-      const startX = Math.floor(Math.max(-ARENA_RADIUS, viewBounds.minX) / step) * step;
-      const endX = Math.min(ARENA_RADIUS, viewBounds.maxX);
-      const startY = Math.floor(Math.max(-ARENA_RADIUS, viewBounds.minY) / step) * step;
-      const endY = Math.min(ARENA_RADIUS, viewBounds.maxY);
-
-      ctx.strokeStyle = "rgba(95, 175, 255, 0.065)";
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      for (let x = startX; x <= endX; x += step) {
-        ctx.moveTo(x, startY);
-        ctx.lineTo(x, endY);
-      }
-      for (let y = startY; y <= endY; y += step) {
-        ctx.moveTo(startX, y);
-        ctx.lineTo(endX, y);
-      }
-      ctx.stroke();
-
-      ctx.strokeStyle = "rgba(78, 242, 255, 0.06)";
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "rgba(78, 242, 255, 0.065)";
+      ctx.lineWidth = 1.6;
       [260, 560, 880].forEach((r, idx) => {
         const pulseR = r + Math.sin(this.time * 1.4 + idx) * 10;
         ctx.beginPath();
         ctx.arc(0, 0, pulseR, 0, Math.PI * 2);
         ctx.stroke();
       });
-
-      ctx.strokeStyle = "rgba(168, 85, 247, 0.11)";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      for (let x = -1200; x <= 1200; x += 40) {
-        const y = Math.sin(x * 0.006 - this.time * 1.8) * 65;
-        if (x === -1200) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-      ctx.restore();
-
-      ctx.save();
-      ctx.beginPath();
-      OCTAGON_VERTICES.forEach((v, idx) => {
-        if (idx === 0) ctx.moveTo(v.x, v.y);
-        else ctx.lineTo(v.x, v.y);
-      });
-      ctx.closePath();
-      ctx.strokeStyle = "rgba(78, 242, 255, 0.25)";
-      ctx.lineWidth = 12;
-      ctx.stroke();
-
-      ctx.strokeStyle = "#4ef2ff";
-      ctx.lineWidth = 3;
-      ctx.stroke();
       ctx.restore();
     }
 
@@ -747,10 +856,11 @@
     drawPhotons(ctx, dt, viewBounds) {
       ctx.save();
       ctx.globalCompositeOperation = "lighter";
+      const phSmooth = 1 - Math.exp(-20 * dt);
 
       for (const ph of this.interpPhotons.values()) {
-        ph.rx += (ph.x - ph.rx) * Math.min(1, dt * 16);
-        ph.ry += (ph.y - ph.ry) * Math.min(1, dt * 16);
+        ph.rx += (ph.x - ph.rx) * phSmooth;
+        ph.ry += (ph.y - ph.ry) * phSmooth;
 
         if (
           ph.rx < viewBounds.minX ||

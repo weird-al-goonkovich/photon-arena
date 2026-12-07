@@ -7,6 +7,11 @@
   <link rel="stylesheet" href="/css/style.css" />
 </head>
 <body>
+  <!-- Non-Blocking Connection Status Banner -->
+  <div id="connBanner" class="conn-banner" role="status" aria-live="polite">
+    Reconnecting to Quantum Server...
+  </div>
+
   <!-- STEP 1: ROOM CODE ENTRY (Shown only if ?room=XXXX is not yet joined) -->
   <main class="mobile-lobby-wrap" id="joinCodeScreen" style="display: none; justify-content: center;">
     <section class="card" style="padding: 24px 20px; text-align: center;">
@@ -150,7 +155,7 @@
     </div>
 
     <!-- Adaptive Dismissible On-Screen Controls Guide Banner -->
-    <div class="controls-guide-banner" id="arenaControlsGuide">
+    <div class="controls-guide-banner controls-guide-modal" id="arenaControlsGuide">
       <div>
         <span class="controls-mode-pill" id="arenaControlsModePill">Controls</span>
         <span id="arenaControlsGuideText">WASD / Arrows: Move &bull; Mouse: Aim &bull; Hold Left-Click / Space: Charge &amp; Release to Fire &bull; Right-Click / Esc: Cancel</span>
