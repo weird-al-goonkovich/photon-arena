@@ -5,10 +5,10 @@
 (function (global) {
   "use strict";
 
-  const ARENA_RADIUS = 1350;
-  const OCTAGON_APOTHEM = ARENA_RADIUS * Math.cos(Math.PI / 8); // ~1247.24
-  const BASE_DIST = 1030;
-  const BASE_RADIUS = 96;
+  const ARENA_RADIUS = 1080;
+  const OCTAGON_APOTHEM = ARENA_RADIUS * Math.cos(Math.PI / 8); // ~997.79
+  const BASE_DIST = 800;
+  const BASE_RADIUS = 92;
   const PLAYER_RADIUS = 24;
 
   const QUANTUM_COLORS = [
@@ -39,21 +39,25 @@
     violet: { id: "violet", label: "3.4 eV", ev: 3.4, nm: 365, hex: "#c86bff", rgb: "200, 107, 255", r: 13.0 }
   };
 
-  // Precompute 8 Octagon Vertices, Wall Normals, and Home Bases
+  // Precompute 8 Octagon Vertices, 8 Wall Normals, and 4 symmetrically spaced Home Bases (0°, 90°, 180°, 270°)
   const OCTAGON_VERTICES = [];
   const OCTAGON_NORMALS = [];
-  const HOME_BASES = [];
   for (let k = 0; k < 8; k++) {
     const vAngle = k * (Math.PI / 4) + Math.PI / 8;
     OCTAGON_VERTICES.push({
       x: Math.cos(vAngle) * ARENA_RADIUS,
       y: Math.sin(vAngle) * ARENA_RADIUS
     });
-    const bAngle = k * (Math.PI / 4);
+    const nAngle = k * (Math.PI / 4);
     OCTAGON_NORMALS.push({
-      nx: Math.cos(bAngle),
-      ny: Math.sin(bAngle)
+      nx: Math.cos(nAngle),
+      ny: Math.sin(nAngle)
     });
+  }
+
+  const HOME_BASES = [];
+  for (let k = 0; k < 4; k++) {
+    const bAngle = k * (Math.PI / 2);
     HOME_BASES.push({
       slot: k,
       x: Math.cos(bAngle) * BASE_DIST,
@@ -154,7 +158,7 @@
   // OBJECT POOLING FOR PARTICLES & SHOCKWAVE RINGS (Zero GC Stutter)
   // ==========================================================================
   class EffectsPool {
-    constructor(maxParticles = 260, maxRings = 36) {
+    constructor(maxParticles = 120, maxRings = 20) {
       this.particles = Array.from({ length: maxParticles }, () => ({
         active: false,
         x: 0,
@@ -235,17 +239,17 @@
         const ev = sfxList[i];
         if (ev.type === "photon_pickup") {
           const tier = PHOTON_TIERS[ev.tierId] || PHOTON_TIERS.green;
-          this.spawnBurst(ev.x, ev.y, 5, 95, tier.hex);
+          this.spawnBurst(ev.x, ev.y, 3, 95, tier.hex);
         } else if (ev.type === "base_bank") {
           this.spawnRing(ev.x, ev.y, 18, 92, "#4ef2ff", 2.2);
-          this.spawnBurst(ev.x, ev.y, 7, 110, "#4ef2ff");
+          this.spawnBurst(ev.x, ev.y, 5, 110, "#4ef2ff");
         } else if (ev.type === "beam_hit") {
-          this.spawnBurst(ev.x, ev.y, 10, 180, "#ff4d6a");
+          this.spawnBurst(ev.x, ev.y, 8, 180, "#ff4d6a");
           this.spawnRing(ev.x, ev.y, 10, 68, "#ff4d6a", 2.4);
         } else if (ev.type === "shield_deflect") {
           this.spawnRing(ev.x, ev.y, 24, 72, "#38f2ff", 3.0);
         } else if (ev.type === "player_eliminated") {
-          this.spawnBurst(ev.x, ev.y, 22, 260, "#ffffff");
+          this.spawnBurst(ev.x, ev.y, 12, 260, "#ffffff");
           this.spawnRing(ev.x, ev.y, 14, 150, "#ff2a85", 3.5);
         } else if (ev.type === "powerup_pickup") {
           this.spawnRing(ev.x, ev.y, 16, 95, "#ffee2e", 2.8);
@@ -537,7 +541,7 @@
         const speedNow = Math.hypot(p.pvx || p.vx || 0, p.pvy || p.vy || 0);
         if (p.alive && speedNow > 45) {
           p.trailTimer = (p.trailTimer || 0) + dt;
-          if (p.trailTimer >= 0.045) {
+          if (p.trailTimer >= 0.08) {
             p.trailTimer = 0;
             const col = getColorInfo(p.colorId);
             this.effects.spawnParticle(

@@ -85,14 +85,14 @@ const TICK_RATE = 60;
 const DT = 1 / TICK_RATE;
 const SNAPSHOT_INTERVAL = 3; // Broadcast compact volatile state at 20Hz (interpolated + predicted at 60/120fps on client)
 
-const ARENA_RADIUS = 1350;
-const OCTAGON_APOTHEM = ARENA_RADIUS * Math.cos(Math.PI / 8); // ~1247.24
-const BASE_DIST = 1030;
-const BASE_RADIUS = 96;
+const ARENA_RADIUS = 1080;
+const OCTAGON_APOTHEM = ARENA_RADIUS * Math.cos(Math.PI / 8); // ~997.79
+const BASE_DIST = 800;
+const BASE_RADIUS = 92;
 const PLAYER_RADIUS = 24;
-const MAX_PLAYERS = 8;
-const MAX_PHOTONS = 88;
-const MAX_POWERUPS_ON_MAP = 3;
+const MAX_PLAYERS = 4;
+const MAX_PHOTONS = 36;
+const MAX_POWERUPS_ON_MAP = 2;
 
 // 12 Exclusive Neon Quantum Colors
 const QUANTUM_COLORS = [
@@ -131,8 +131,8 @@ const POWERUP_TYPES = [
   { id: "tornado",    name: "Tornado Bullet",       icon: "🌪️", duration: 10.0, hex: "#c084fc", desc: "Vortex Beam Pulls Enemies In" }
 ];
 
-const STORM_RADIUS = 210;
-const STORM_BASE_CLEARANCE = 80;
+const STORM_RADIUS = 185;
+const STORM_BASE_CLEARANCE = 65;
 const STORM_HIT_SFX_INTERVAL = 0.45;
 const BEAM_SPEED = 1680;
 const TORNADO_BEAM_SPEED = 1120;
@@ -163,9 +163,8 @@ const BOT_NAMES = [
   "Planck-Bot"
 ];
 
-// Precompute 8 octagon wall normals and 8 Home Base coordinates
+// Precompute 8 octagon wall normals and 4 symmetrically spaced Home Bases (0°, 90°, 180°, 270°)
 const OCTAGON_NORMALS = [];
-const HOME_BASES = [];
 for (let k = 0; k < 8; k++) {
   const angle = k * (Math.PI / 4);
   OCTAGON_NORMALS.push({
@@ -173,6 +172,11 @@ for (let k = 0; k < 8; k++) {
     ny: Math.sin(angle),
     angle
   });
+}
+
+const HOME_BASES = [];
+for (let k = 0; k < 4; k++) {
+  const angle = k * (Math.PI / 2);
   HOME_BASES.push({
     slot: k,
     x: Math.cos(angle) * BASE_DIST,
@@ -611,7 +615,7 @@ function initMatchArena(room) {
   }
 
   // Seed initial band-gap photons across the octagon
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 24; i++) {
     spawnSinglePhoton(room);
   }
 
@@ -794,7 +798,7 @@ function burstEliminatedPlayerPhotons(room, victim) {
   let remaining = Math.max(3.6, victim.carriedEv);
   victim.carriedEv = 0;
 
-  while (remaining > 0.1 && room.photons.length < MAX_PHOTONS + 35) {
+  while (remaining > 0.1 && room.photons.length < MAX_PHOTONS + 10) {
     let tier = PHOTON_TIERS[0];
     if (remaining >= 3.4) tier = PHOTON_TIERS[4];
     else if (remaining >= 2.7) tier = PHOTON_TIERS[3];
@@ -1006,7 +1010,7 @@ function updateRoomTick(room, dt) {
   }
 
   // 2. Periodic Photon Spawning
-  if (room.photons.length < MAX_PHOTONS && Math.random() < 0.35) {
+  if (room.photons.length < MAX_PHOTONS && Math.random() < 0.18) {
     spawnSinglePhoton(room);
   }
 
@@ -1027,8 +1031,8 @@ function updateRoomTick(room, dt) {
         x: room.excitation.x,
         y: room.excitation.y
       });
-      // Burst 20 high-energy Green, Blue, and Violet photons inside the region
-      for (let i = 0; i < 20; i++) {
+      // Burst 10 high-energy Green, Blue, and Violet photons inside the region (capped at MAX_PHOTONS + 10)
+      for (let i = 0; i < 10 && room.photons.length < MAX_PHOTONS + 10; i++) {
         const ang = Math.random() * Math.PI * 2;
         const r = Math.sqrt(Math.random()) * (room.excitation.radius * 0.85);
         const pos = clampToOctagon(
@@ -1814,7 +1818,7 @@ io.on("connection", (socket) => {
           room.players.delete(botToRemove.id);
         } else {
           if (typeof cb === "function") {
-            cb({ ok: false, error: "This Quantum Octagon room is full (8/8 players)." });
+            cb({ ok: false, error: "This Quantum Octagon room is full (4/4 players)." });
           }
           return;
         }

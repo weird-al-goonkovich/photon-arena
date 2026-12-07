@@ -238,14 +238,14 @@
       chkFillBots.checked = !!s.fillWithBots;
     }
 
-    // Build 8 slots
+    // Build 4 slots
     const slotMap = {};
     (lobby.players || []).forEach((p) => {
       slotMap[p.slot] = p;
     });
 
     slotsGrid.innerHTML = "";
-    for (let slot = 0; slot < 8; slot++) {
+    for (let slot = 0; slot < 4; slot++) {
       const p = slotMap[slot];
       const div = document.createElement("div");
       div.className = "player-slot" + (p ? " occupied" : "");
@@ -292,7 +292,7 @@
     const hCount = lobby.humanCount || 0;
     const rCount = lobby.readyHumanCount || 0;
     const total = lobby.totalCount || 0;
-    readyCountBadge.textContent = `${rCount} / ${hCount} Humans Ready (${total}/8 Total)`;
+    readyCountBadge.textContent = `${rCount} / ${hCount} Humans Ready (${total}/4 Total)`;
 
     if (total === 0) {
       startHintText.textContent = "Join with a mobile tab or enable 'Fill Empty Slots with AI Bots' to start.";

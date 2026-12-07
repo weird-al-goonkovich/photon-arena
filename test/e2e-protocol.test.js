@@ -75,7 +75,8 @@ function client() {
   await host.emit("host:updateSettings", { matchDurationSec: 210, targetWinEv: 60, fillWithBots: true });
   const s = host.last["room:lobbyState"].settings;
   check(s.matchDurationSec === 210 && s.targetWinEv === 60, "settings timer 3:30 & target 60 eV applied");
-  check(host.last["room:lobbyState"].totalCount === 8, "AI bots fill 8 slots");
+  check(host.last["room:lobbyState"].totalCount === 4, "AI bots fill 4 slots");
+  check(bases.length === 4, "4 symmetrically spaced Home Bases");
 
   // 3. Exclusive colors & Ready Up
   const p1 = await client();
@@ -128,25 +129,27 @@ function client() {
     "mid-match host reconnect returns roomState=playing & snapshot"
   );
 
-  // 7. New Power-Ups (ricochet, repel, tornado)
+  // 7. New Power-Ups (ricochet, repel, tornado — MAX_POWERUPS_ON_MAP = 2)
+  const seenPowerUps = new Set();
   for (const typeId of ["ricochet", "repel", "tornado"]) {
     hostReconn.send("host:spawnPowerUp", { typeId });
+    await sleep(120);
+    (host.last["arena:state"].powerUps || []).forEach((p) => seenPowerUps.add(p.typeId));
   }
-  await sleep(200);
-  const puIds = (host.last["arena:state"].powerUps || []).map((p) => p.typeId);
+  const activePuCount = (host.last["arena:state"].powerUps || []).length;
   check(
-    ["ricochet", "repel", "tornado"].every((id) => puIds.includes(id)),
-    `3 new power-ups spawned (${puIds.join(",")})`
+    activePuCount <= 2 && ["ricochet", "repel", "tornado"].every((id) => seenPowerUps.has(id)),
+    `3 new power-ups verified with map cap <= 2 (${[...seenPowerUps].join(",")})`
   );
 
-  // 8. Sudden Storm + Home Base Exclusion Guarantee (>= 210 + 96 + 80 = 386)
+  // 8. Sudden Storm + Home Base Exclusion Guarantee (>= 185 + 92 + 65 = 342)
   hostReconn.send("host:triggerStorm", {});
   await sleep(200);
   const storm = host.last["arena:state"].storm;
   const minDist = storm ? Math.min(...bases.map((b) => Math.hypot(storm.x - b.x, storm.y - b.y))) : 0;
   check(
-    storm && storm.phase === "telegraph" && minDist >= 210 + 96 + 80 - 1,
-    `storm telegraph safe from all 8 bases (minDist=${minDist.toFixed(1)})`
+    storm && storm.phase === "telegraph" && minDist >= 185 + 92 + 65 - 1,
+    `storm telegraph safe from all 4 bases (minDist=${minDist.toFixed(1)})`
   );
   await sleep(3650);
   const stormActive = host.last["arena:state"].storm;
@@ -164,7 +167,7 @@ function client() {
   hostReconn.send("host:demoAction", { action: "timer3s" });
   await sleep(3500);
   const end1 = host.last["match:ended"];
-  check(end1 && end1.reason === "timer_expired" && end1.standings.length === 8, `timer win: ${end1 && end1.winner.name}`);
+  check(end1 && end1.reason === "timer_expired" && end1.standings.length === 4, `timer win: ${end1 && end1.winner.name}`);
   check(sfxSeen.has("match_victory"), "match_victory SFX reliably flushed on arena:sfx");
 
   await hostReconn.emit("host:returnToLobby", {});
